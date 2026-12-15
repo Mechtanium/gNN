@@ -6,7 +6,9 @@ accelerator (``JAX_PLATFORMS``), the backend-specific environment — on CUDA th
 CUDA-12 ``ptxas`` selection for pre-Ampere GPUs, the stream-ordered ``cuda_async``
 allocator and the NCCL Socket-bootstrap pin that survives GCP A3 images exporting a
 broken gIB plugin; on an Intel XPU (the oneAPI PJRT plugin) only the on-demand
-allocator — and the x64 flag that backs the ``selective_f64`` precision policy.
+allocator — and the x64 flag that backs the ``selective_f64`` precision policy. On a host
+with no accelerator the CPU client is created at once, with its thread pools sized to the
+container's CPU quota (:func:`init_cpu_backend`).
 
 Accelerators are named by the user as ``"cuda"`` (NVIDIA, ``jax[cuda12]``) or ``"xpu"``
 (Intel, ``jax[oneapi]``); ``"auto"`` picks whichever plugin the environment has
@@ -22,16 +24,18 @@ from __future__ import annotations
 
 import ctypes
 import importlib.util
+import math
 import os
 import sys
 from pathlib import Path
 
 _CONFIGURED_POLICY: str | None = None
 # Per-deck ceiling of the persistent compilation cache, least recently used entries evicted
-# first: a NORNE ENGD step serializes to ~0.5 GB with the case arrays it closes over. A
-# workstation's scratch disk is 8 GiB and also holds the simulator's results and the prep
-# and spectral caches, so the cache keeps a few configurations, not a dozen.
-_COMPILE_CACHE_MAX_BYTES = 2 << 30
+# first: a NORNE ENGD step serializes to ~0.5 GB with the case arrays it closes over, an
+# SPE-2 one to tens of MB. The worker's scratch disk is 4 GiB (perd.toml) and also holds the
+# simulator's results and the prep and spectral caches, so the cache keeps a few
+# configurations, not a dozen.
+_COMPILE_CACHE_MAX_BYTES = 1 << 30
 
 #: Where a container platform may mount the NVIDIA driver without putting it
 #: on the loader path (GKE: ``/usr/local/nvidia/lib64``). ``LD_LIBRARY_PATH``
@@ -86,21 +90,106 @@ def _driver_loaded() -> bool:
         return False
 
 
-def platforms_for_host(max_cpu_devices: int = 8) -> str:
-    """The ``JAX_PLATFORMS`` value for this host: the caller's own when set, else the
-    installed accelerator ahead of the CPU (:func:`default_platforms`). On a host with no
-    accelerator the XLA flag that splits the CPU into up to ``max_cpu_devices`` devices is
-    set too, so the data-parallel mesh has something to shard over."""
-    forced = os.environ.get("JAX_PLATFORMS")
-    if forced:
-        return forced
-    platforms = default_platforms()
-    if platforms == "cpu":
-        n = max(1, min(max_cpu_devices, os.cpu_count() or 1))
-        flags = os.environ.get("XLA_FLAGS", "")
-        if "--xla_force_host_platform_device_count" not in flags:
-            os.environ["XLA_FLAGS"] = f"{flags} --xla_force_host_platform_device_count={n}".strip()
-    return platforms
+def platforms_for_host() -> str:
+    """The ``JAX_PLATFORMS`` value for this host: the caller's own if set, else the installed
+    accelerator ahead of the CPU (:func:`default_platforms`).
+
+    A host with no accelerator trains on one XLA CPU device, the mesh shape of one T4. The CPU
+    is not split into several devices, because those devices share the one host memory and
+    the data-parallel mesh does not partition the point-wise Gramian blocks of the ENGD step.
+    All devices then build the whole block, so the step's memory grows with the device count.
+    On SPE1 (300 cells) under a 4-CPU quota, eight devices passed 13 GiB and were killed for
+    want of memory, while one device peaked at 4.6 GiB."""
+    return os.environ.get("JAX_PLATFORMS") or default_platforms()
+
+
+def cpu_quota(root: Path = Path("/sys/fs/cgroup"),
+              proc_cgroup: Path = Path("/proc/self/cgroup")) -> float | None:
+    r"""
+    The processor time the process's control group may use, in CPUs, or ``None`` if unlimited.
+
+    A container's CPU limit is a CFS quota on its cgroup, not a smaller CPU set, so
+    ``os.cpu_count()`` and the affinity mask still report all the node's cores. The quota is
+    read from the cgroup v2 ``cpu.max`` files of the process's group and its ancestors,
+
+    .. math::
+
+        q \;=\; \min_{c \in \mathcal{A}} \frac{Q_c}{T_c}
+
+    where:
+
+    - :math:`\mathcal{A}`: the process's cgroup and its ancestors up to the mount root ``root``, the groups with a quota among them.
+    - :math:`Q_c, T_c`: the quota and the period of group :math:`c` in microseconds, the two fields of its ``cpu.max``.
+    """
+    try:
+        lines = proc_cgroup.read_text().splitlines()
+    except OSError:
+        return None
+    quotas = []
+    for line in lines:
+        hierarchy, _, rest = line.partition(":")
+        controllers, _, path = rest.partition(":")
+        if hierarchy != "0" or controllers:
+            continue                     # a cgroup v1 hierarchy
+        node = root / path.strip().lstrip("/")
+        while True:
+            try:
+                quota, _, period = (node / "cpu.max").read_text().strip().partition(" ")
+            except OSError:              # no CPU controller here (the hierarchy's root)
+                quota, period = "max", ""
+            if quota != "max" and period:
+                quotas.append(int(quota) / int(period))
+            if node == root or root not in node.parents:
+                break
+            node = node.parent
+    return min(quotas) if quotas else None
+
+
+def cpu_budget() -> int:
+    """The number of CPUs the process can keep busy, that is, its affinity set cut down to its
+    cgroup's CPU quota (:func:`cpu_quota`), rounded up."""
+    cpus = len(os.sched_getaffinity(0))
+    quota = cpu_quota()
+    return cpus if quota is None else max(1, min(cpus, math.ceil(quota - 1e-9)))
+
+
+def init_cpu_backend(budget: int | None = None) -> int:
+    r"""
+    Bring up the XLA CPU client with its thread pools sized to ``budget`` CPUs, then let its
+    threads run on the whole affinity set again. Returns the size used.
+
+    XLA sizes its intra-op thread pool from the affinity mask when the client is created and
+    offers no setting for it. Under a CFS quota smaller than the mask (a 4-CPU pod on a larger
+    node), the pool holds one thread per node core. These threads exhaust the quota early in
+    each period and are throttled for the rest of it, while the parallel loops wait for their
+    slowest chunk. The calling thread's mask is therefore narrowed to ``budget`` CPUs
+    (:func:`cpu_budget` by default) while the client is created, so the pools spawn
+    ``budget`` threads. The narrowed threads, the caller's and the pools', then get the full
+    mask back, so they are pinned to no particular core and two such processes on one node
+    do not compete for the same few cores. On SPE1 under a 4-CPU quota on an 8-core host,
+    the history match's iterations took about 10 s with four threads, against 14.5 s with
+    eight.
+    """
+    import jax
+
+    full = os.sched_getaffinity(0)
+    budget = cpu_budget() if budget is None else max(1, min(int(budget), len(full)))
+    if budget >= len(full):
+        jax.devices()
+        return len(full)
+    narrow = set(sorted(full)[:budget])
+    os.sched_setaffinity(0, narrow)
+    try:
+        jax.devices()
+    finally:
+        for task in Path("/proc/self/task").iterdir():
+            try:
+                tid = int(task.name)
+                if os.sched_getaffinity(tid) == narrow:
+                    os.sched_setaffinity(tid, full)
+            except (OSError, ValueError):
+                continue                 # the thread ended meanwhile
+    return budget
 
 
 # user-facing accelerator name -> (JAX platform name, the plugin modules that provide it)
@@ -262,6 +351,8 @@ def setup_environment(
 
     jax.config.update("jax_enable_x64", want_x64)
     _CONFIGURED_POLICY = precision_policy
+    if effective_platforms == "cpu":
+        init_cpu_backend()
     if _cuda_requested(effective_platforms):
         try:
             backend = jax.default_backend()

@@ -2,9 +2,10 @@
 # after this file, so the SDK's own pins (grpcio, protobuf) win any conflict.
 # The page needs perd-worker 0.9 (toolbar, tabs, editors, maps); a build that
 # installs an older SDK fails the publish's page check.
-# A T4 workstation: jax with its CUDA 12 plugin. On an Intel GPU install
-# jax[oneapi]==0.12.0.1 instead; on a CPU, plain jax.
-jax[cuda12]==0.12.0
+# A medium CPU workstation (perd.toml) trains on plain jax. With an accelerator,
+# install jax[cuda12]==0.12.0 (NVIDIA) or jax[oneapi]==0.12.0.1 (Intel) instead,
+# and modules/bootstrap.py picks it up.
+jax==0.12.0
 flax==0.12.12
 optax==0.2.8
 chex==0.1.92

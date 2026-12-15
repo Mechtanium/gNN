@@ -153,10 +153,10 @@ def unpack(bundle: bytes, deck_name: str, root: str | Path | None = None) -> Pro
 
 # --------------------------------------------------------------------- one job at a time
 def exclusive(root: str | Path | None = None, what: str = "job") -> Iterator[Item]:
-    """Hold the workstation's one accelerator: yields ``stage`` messages while another job
-    has it, returns once this one does. Two trainings sharing a GPU each run more than
-    twice as slowly, so they take turns. The lock is released when the process's handle
-    is closed (:func:`release`) or the process ends."""
+    """Hold the workstation's processors. Yields ``stage`` messages while another job has
+    them and returns once this one does. Two trainings sharing the four CPUs (or a GPU)
+    each run more than twice as slowly, so they take turns. The lock is released when the
+    process's handle is closed (:func:`release`) or the process ends."""
     path = work_root(root)
     path.mkdir(parents=True, exist_ok=True)
     handle = open(path / ".lock", "w")
@@ -177,7 +177,7 @@ _HELD: list[Any] = []
 
 
 def release() -> None:
-    """Give the accelerator up (the end of a job, whether it finished or failed)."""
+    """Give the processors up at the end of a job, finished or failed."""
     while _HELD:
         handle = _HELD.pop()
         try:
@@ -228,8 +228,9 @@ def prep_stage(project: Project, lo: float = 0.18, hi: float = 0.35) -> Iterator
 
 
 def setup(cfg) -> None:
-    """Configure the process for ``cfg`` before anything imports jax: the x64 flag and the
-    accelerator are process-wide and cannot change once jax is loaded."""
+    """Configure the process for ``cfg`` before anything imports jax, because the x64 flag,
+    the device and the size of the CPU thread pools are process-wide and cannot change once
+    jax is loaded."""
     from .. import bootstrap
 
     bootstrap.setup_environment(cfg.precision_policy, cfg.opt_f64,

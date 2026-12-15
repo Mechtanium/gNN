@@ -1,5 +1,13 @@
 # Changelog
 
+## Training on the medium CPU class
+
+gNN declares the **medium** compute class (4 vCPU, 16 GiB, no accelerator) instead of GPU T4, and installs JAX for the CPU. The composition and the three work paths are unchanged, and a GPU is still used if its JAX plugin is installed.
+
+- **One CPU device.** A host without an accelerator no longer splits its CPU into up to eight XLA devices. These devices shared the host's memory while all of them built the whole point-wise Gramian block of the ENGD step, so a history match of SPE1 passed 13 GiB on eight devices and was killed, while one device peaks at 4.6 GiB. One device is also the mesh shape of one T4.
+- **A 4 GiB scratch disk.** perd.toml declares `disk = "4GiB"`, because an inversion of SPE-2 writes about 2 GB of simulator results and caches, past the 1 GiB that a CPU worker has without the key. The size leaves room for the app's page and a shared disk's mount within the 10 GiB that a CPU pod may hold. The persistent compilation cache is capped at 1 GiB instead of 2 GiB to fit beside them. Publishing needs a PERD release that knows the `disk` key.
+- **Thread pools sized to the CPU quota.** A pod's CPU limit is a quota and not a smaller set of cores, so XLA created one thread per core of the node and was throttled for much of every scheduling period. The CPU client is now created with its pools sized to the quota, and its threads stay free to run on any core. Under a 4-CPU quota on an 8-core host, an SPE1 iteration takes 10 s instead of 14.5 s.
+
 ## The application release
 
 gNN becomes an application: build a reservoir model, hand it to OPM Flow, and run one of three work paths on it.

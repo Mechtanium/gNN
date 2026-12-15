@@ -56,8 +56,8 @@ async def _bundle(chunks) -> bytes:
 async def _stream(flow: str, chunks, deck_name: str):
     """Run one flow of ``modules.flows`` on the uploaded bundle and yield its messages.
 
-    The workstation's accelerator is held for the length of the job (two trainings sharing
-    one run more than twice as slowly each). Each step of the flow's generator is minutes
+    The workstation's processors are held for the length of the job (two trainings sharing
+    them run more than twice as slowly each). Each step of the flow's generator is minutes
     of numerics, so it is pulled on a thread: the worker's event loop keeps answering
     heartbeats and cancellation. A failure is sent as an ``error`` message before it is
     raised, so the page shows the reason instead of a bare job failure.
@@ -72,7 +72,7 @@ async def _stream(flow: str, chunks, deck_name: str):
     module = importlib.import_module(f"modules.flows.{flow}")
 
     def messages():
-        if flow == "check":                    # seconds of CPU, no accelerator: never queued
+        if flow == "check":                    # seconds of one CPU, never queued
             yield from module.run(data, deck_name)
             return
         try:

@@ -40,15 +40,15 @@ Every job receives the whole project as one bundle, so the deck, the boundary, t
 
 ## Building and publishing
 
-Publish the repository from **Store › Publish from GitHub** as before. The image build runs [setup.sh](setup.sh) (ResInsight under a virtual display), then [requirements.txt](requirements.txt) (JAX with CUDA 12, OPM Flow as a wheel). The page needs **perd-worker 0.9** — the toolbar, tabs, data editors and maps it is built from arrived in that release — so publish once the platform's 0.9 release is out. The repository declares the **GPU T4** class in [perd.toml](perd.toml); give the build a 3600 s timeout and an 8-vCPU machine, and the workstation a three-day lease for field-scale models.
+Publish the repository from **Store › Publish from GitHub** as before. The image build runs [setup.sh](setup.sh) (ResInsight under a virtual display), then [requirements.txt](requirements.txt) (JAX for the CPU, OPM Flow as a wheel). The page needs **perd-worker 0.9** — the toolbar, tabs, data editors and maps it is built from arrived in that release — so publish once the platform's 0.9 release is out. The repository declares the **medium** class in [perd.toml](perd.toml), that is, 4 vCPU and 16 GiB with no accelerator, and a 4 GiB scratch disk (`disk = "4GiB"`) for the simulator's results and the caches, which would overflow the 1 GiB a CPU worker has without it. Publishing the `disk` key needs a PERD release that knows it. The 4 GiB leaves room for the app's page and a shared disk's mount within the 10 GiB that a CPU pod may hold, so the app launches with or without shared disks. The network trains on one XLA CPU device, with its thread pools sized to the pod's CPU quota ([modules/bootstrap.py](modules/bootstrap.py)). Give the build a 3600 s timeout and an 8-vCPU machine, and the workstation a lease of a day or more for models of several thousand cells.
 
-Cost on one T4, from the research campaign: a history match of a few thousand cells, minutes to an hour; of Norne (44,431 cells), about 36 hours for 600 iterations. A family for the inversion is 32 simulator runs (in parallel on the CPU cores) and one training of the network with property channels.
+The cost on the medium class was measured on an 8-core host under a 4-CPU quota and an 11 GiB memory cap. A history match of SPE1 (300 cells) takes about 10 s per iteration, or close to two hours for the 600 iterations. A history match of SPE-2 (9,375 cells) takes about 75 s per iteration, or about 12.5 hours. Both peak below 5 GiB of memory. The research campaign's T4 needed minutes to an hour for a few thousand cells and about 36 hours for Norne (44,431 cells), so a field-scale model is beyond the medium class. A family for the inversion is 32 simulator runs (in parallel on the CPU cores) and one training of the network with property channels. For SPE-2 its simulator results take about 1.7 GB of the scratch disk.
 
 ## Running it on this machine
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/pip install -r requirements.txt   # or jax[oneapi]==0.12.0.1 / plain jax for an Intel GPU / a CPU
+.venv/bin/pip install -r requirements.txt   # the CPU; add jax[cuda12]==0.12.0 / jax[oneapi]==0.12.0.1 for an NVIDIA / Intel GPU
 .venv/bin/pip install 'perd-worker[page]>=0.9' perd-orchestrator
 export RESINSIGHT_EXECUTABLE=/opt/ResInsight/bin/resinsight-xvfb   # a wrapper running ResInsight under xvfb-run
 .venv/bin/python tools/local_app.py --port 8501

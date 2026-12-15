@@ -10,8 +10,8 @@
 #   tests/test_resinsight_container.sh
 #
 # Needs docker and a deck. The zip is optional: without it setup.sh downloads
-# the pinned release asset. The full JAX CUDA wheels are not needed for the
-# proof, so the image installs only rips and opm-simulators.
+# the pinned release asset. JAX is not needed for the proof, so the image
+# installs only rips and opm-simulators.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${DECK:?set DECK to an Eclipse .DATA file}"

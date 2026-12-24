@@ -35,11 +35,11 @@ with pl.toolbar:
         pl.set_value("model_tab", "Project")
         session.notice(f"New project from {template}")
         pl.rerun()
-    if pl.action("Open", key="open", icon="open", help="Open a .gnn project, a deck or a zipped deck tree"):
+    if pl.action("Open", key="open", icon="open", help="Open a saved project, or import a deck"):
         pl.set_value("top", "Model")
         pl.set_value("model_tab", "Project")
-    pl.download("Save", lambda: p.bundle()[0], filename=f"{name}.gnn", mime="application/zip", key="save",
-                icon="save")
+    pl.save_state("Save", p.saved, name=name, key="save",
+                  help="Save the project to your files. Saving again adds a version")
     pl.download("Export", lambda: p.deck_zip(), filename=f"{name}_deck.zip", mime="application/zip",
                 key="export", icon="export")
     pl.divider()

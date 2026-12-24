@@ -16,7 +16,7 @@ from typing import Any, Iterator
 import perdlit as pl
 
 from builder import design as B
-from builder.project import Project
+from builder.project import Project, SavedProject, record_of
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES_DIR = ROOT / "templates"
@@ -97,6 +97,35 @@ def project() -> Project:
         state["project"] = TEMPLATES["Blank dome (design)"]()
         state["revision"] = 0
     return state["project"]
+
+
+#: The page has 1 GiB of memory, and opening a deck takes about nine times its file's size
+#: (237 MiB for Norne's 26 MiB).
+MAX_PROJECT_MIB, MAX_RECORD_ROWS = 48, 200_000
+
+
+def _within_limit(data) -> None:
+    if data.size > MAX_PROJECT_MIB << 20:
+        raise ValueError(f"it has {data.size / (1 << 20):.0f} MiB, and the page opens {MAX_PROJECT_MIB} MiB at most")
+
+
+def saved_project(data) -> Project:
+    """The project of a state from ``pl.get_data``."""
+    _within_limit(data)
+    return Project.from_saved(data.state(SavedProject))
+
+
+def imported_deck(data) -> Project:
+    """The model of a file of reservoir data, a document of ``tools/to_json.py``."""
+    _within_limit(data)
+    return Project.from_document(None if data.is_records else data.json())
+
+
+def read_record(data, p: Project) -> list[dict[str, Any]]:
+    """The observed record in the production data of a file from ``pl.get_data``."""
+    if len(data) > MAX_RECORD_ROWS:
+        raise ValueError(f"it holds {len(data):,} records, and the page takes {MAX_RECORD_ROWS:,} at most")
+    return record_of(data.records(), p.start())
 
 
 def replace(new: Project) -> None:

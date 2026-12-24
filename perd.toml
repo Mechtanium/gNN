@@ -2,7 +2,7 @@
 # is fixed per version and shown (never chosen) at launch.
 [compute]
 class = "medium"    # 4 vCPU / 16 GiB, no accelerator: the three work paths train on the CPU
-disk = "4GiB"       # scratch for simulator results and caches (a CPU worker has 1 GiB without it)
+disk = "4GiB"       # scratch for simulator results and caches (a worker has 50 MiB without it)
 
 [workflow]
 summary = "Build a reservoir model, hand it to OPM Flow, and history-match, forecast or invert it with a physics-informed network."

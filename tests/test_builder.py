@@ -9,6 +9,7 @@ present (``GNN_NORNE`` names another)."""
 import io
 import json
 import os
+import sys
 import zipfile
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from builder import design as B
 from builder import records as R
 from builder import variants
 from builder.deck import Deck, DeckError, to_zip
-from builder.project import Project, read_record_csv, write_record_csv
+from builder.project import Project, read_record_csv, read_records, record_of, write_record_csv
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "templates"
@@ -235,6 +236,105 @@ def test_a_record_reads_from_csv_and_writes_back():
         read_record_csv(b"name,t\nP1,3\n")
 
 
+def test_a_project_is_saved_as_json_and_opened_again():
+    p = Project.designed(B.default_design("ROUND"))
+    p.record = [{"well": "PROD1", "days": 31.0, "WBHP": 3000.0, "WOPR": 2000.0, "WWPR": None, "WGPR": 1.5,
+                 "WWIR": None, "WGIR": None}]
+    p.prior["woc"] = 33.0
+    document = json.loads(json.dumps(p.to_document()))
+    assert "files" not in document                       # the deck is generated from the design
+    back = Project.from_document(document)
+    assert back.kind == "designed" and back.design == p.design and back.record == p.record
+    assert back.prior == p.prior and back.history_end_days() == p.history_end_days()
+    assert back.bundle() == p.bundle()                   # a job receives the same bytes
+    # An imported deck keeps every byte, those of a file that is no text included.
+    p.detach()
+    tree, deck_name = p.tree()
+    tree = {**tree, "include/latin.inc": "-- Åsgard\nPORO\n 300*0.3 /\n".encode("latin-1"), "grid.bin": bytes(range(256))}
+    imported = Project.imported(tree, deck_name)
+    imported.settings["history_end_days"] = 90.0
+    document = json.loads(json.dumps(imported.to_document()))
+    assert isinstance(document["files"][deck_name], str) and "base64" in document["files"]["grid.bin"]
+    again = Project.from_document(document)
+    assert again.kind == "imported" and again.tree() == (tree, deck_name) and again.history_end_days() == 90.0
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    (lambda d: d.update(format="other"), "it is no reservoir model that gNN reads"),
+    (lambda d: d.update(version=2), "version 2 of the project format"),
+    (lambda d: d.update(project=[]), "no JSON objects"),
+    (lambda d: d["files"].update({"../x.inc": "PORO"}), "does not stay inside"),
+    (lambda d: d["files"].update({"/etc/x.inc": "PORO"}), "does not stay inside"),
+    (lambda d: d["files"].update({"x.inc": 3}), "neither text nor base64"),
+    (lambda d: d["files"].clear(), "no file 'SPE1CASE1.DATA'"),
+    (lambda d: d.update(record=[{"well": "P1"}]), "record 1 needs"),
+    (lambda d: d.update(prior={"woc": "wide"}), "prior"),
+])
+def test_a_document_that_is_no_project_says_why(change, message):
+    name = "SPE1CASE1.DATA"
+    document = Project.imported({name: (TEMPLATES / name).read_bytes()}, name).to_document()
+    change(document)
+    with pytest.raises(ValueError, match=message):
+        Project.from_document(document)
+
+
+def test_a_record_reads_from_json_records():
+    rows = read_records([{"Well": "P1", "days": 31, "wbhp": 3000}, {"well": "P1", "Days": 59.5, "WOPR": None}])
+    assert rows == read_record_csv(b"well,days,WBHP,WOPR\nP1,31,3000,\nP1,59.5,,\n")
+    for bad, message in (({"well": []}, "no list"), ([{"well": "P1", "days": "31"}], "record 1 needs"),
+                         ([{"days": 3}], "record 1 needs"), ([5], "record 1 needs"),
+                         ([{"well": "P1", "days": 1, "WBHP": "high"}], "'high' for WBHP")):
+        with pytest.raises(ValueError, match=message):
+            read_records(bad)
+
+
+def test_a_record_is_made_of_production_data():
+    rows = [{"well": "P1", "date": "2015-02-01", "oil_rate": 2000.0, "bhp": 3000}, {"well": "P1", "days": 59.0}]
+    record = record_of(rows, "2015-01-01")
+    assert record[0] == {"well": "P1", "days": 31.0, "WBHP": 3000.0, "WOPR": 2000.0, "WWPR": None, "WGPR": None,
+                         "WWIR": None, "WGIR": None}
+    assert record[1]["days"] == 59.0
+    for start, message in ((None, "start date is not known"), ("2015-03-01", "record 1 lies before the start")):
+        with pytest.raises(ValueError, match=message):
+            record_of(rows, start)
+    # The deck says its units and its first day.
+    name = "SPE1CASE1.DATA"
+    spe1 = Project.imported({name: (TEMPLATES / name).read_bytes()}, name)
+    assert (spe1.units(), spe1.start()) == ("FIELD", "2015-01-01")
+    metric = Project.designed({**B.default_design("M"), "units": "METRIC", "start": "2020-05-04"})
+    assert (metric.units(), metric.start()) == ("METRIC", "2020-05-04")
+    metric.detach()
+    assert (metric.units(), metric.start()) == ("METRIC", "2020-05-04")
+
+
+def test_decks_and_records_are_converted_on_the_users_machine(tmp_path):
+    import subprocess
+
+    def convert(source):
+        subprocess.run([sys.executable, ROOT / "tools" / "to_json.py", source], check=True, capture_output=True)
+        return json.loads(source.with_suffix(".json").read_text())
+
+    folder = tmp_path / "model"
+    (folder / "include").mkdir(parents=True)
+    text = (TEMPLATES / "SPE1CASE1.DATA").read_text()
+    assert "\nPORO\n" in text
+    head, tail = text.split("\nPORO\n", 1)
+    body, rest = tail.split("/", 1)
+    (folder / "include" / "poro.inc").write_text(f"PORO\n{body}/\n")
+    (folder / "MODEL.DATA").write_text(f"{head}\nINCLUDE\n 'include/poro.inc' /\n{rest}")
+    (folder / "secret.txt").write_text("not part of the deck")
+    project = Project.from_document(convert(folder / "MODEL.DATA"))
+    assert sorted(project.tree()[0]) == ["MODEL.DATA", "include/poro.inc"] and not project.deck.missing
+
+    old = tmp_path / "OLD.gnn"
+    old.write_bytes(project.bundle()[0])
+    assert Project.from_document(convert(old)).tree() == project.tree()
+
+    record = tmp_path / "record.csv"
+    record.write_text("well,days,WBHP\nP1,31,3000\n")
+    assert read_records(convert(record)) == read_record_csv(record.read_bytes())
+
+
 def test_variants_edit_the_vertical_permeability_and_the_contacts_and_nothing_else():
     p = Project.designed(B.default_design("VAR"))
     tree, deck_name = p.tree()
@@ -264,3 +364,82 @@ def test_the_page_renders_and_its_buttons_call_the_five_operations():
     assert [b["label"] for b in summary["buttons"]] == ["Check", "Simulate", "History match", "Match + forecast", "Invert"]
     assert summary["registered_ops"] == ["check", "history_forecast", "history_match", "invert", "simulate"]
     assert {"tabs", "tree", "data_editor", "map2d", "menu", "action"} <= set(summary["widgets"])
+
+
+class Page:
+    """The page of one session, to which files are given as in a local preview."""
+
+    def __init__(self):
+        from perdlit._context import Session
+        from perdlit._script import ScriptRunner
+
+        self.runner, self.session = ScriptRunner("page"), Session(id="s")
+
+    def draw(self) -> list[dict]:
+        from perdlit._elements import REGIONS
+        from perdlit._runs import RunTable
+
+        def flat(node):
+            yield node
+            for child in node.get("children") or []:
+                yield from flat(child)
+
+        tree = self.runner.run(self.session, RunTable()).tree()
+        nodes = [node for region in REGIONS for node in flat(tree[region])]
+        assert not [node["body"] for node in nodes if node["type"] == "error"]
+        return nodes
+
+    def choose(self, label: str, name: str, content) -> list[dict]:
+        from perdlit._context import UploadedFile
+
+        button = next(node for node in self.draw() if node["type"] == "get_data" and node["label"] == label)
+        self.session.uploads[button["id"]] = UploadedFile(
+            name=name, type="application/json", data=json.dumps(content).encode())
+        return self.draw()
+
+
+    def press(self, label: str) -> list[dict]:
+        from perdlit._runs import RunTable
+
+        button = next(node for node in self.draw() if node.get("label") == label)
+        self.runner.run(self.session, RunTable(), clicked=button["id"])
+        return self.draw()
+
+
+def _says(nodes, text) -> bool:
+    return any(text in str(node.get("body")) for node in nodes)
+
+
+def test_the_page_saves_opens_and_imports_projects_and_records(tmp_path, monkeypatch):
+    monkeypatch.setenv("PERD_LOCAL_FILES", str(tmp_path))
+    page = Page()
+    name = "SPE1CASE1.DATA"
+    deck = Project.imported({name: (TEMPLATES / name).read_bytes()}, name)
+    assert _says(page.choose("Import a deck", "field.json", deck.to_document()), "Opened field.json")
+    assert page.session.state["project"].tree() == deck.tree()
+
+    # A file that cannot be opened says so, and the open project stays.
+    nodes = page.choose("Import a deck", "rates.json", [{"well": "PROD", "days": 1}])
+    assert _says(nodes, "rates.json could not be opened:** it is no reservoir model")
+    assert _says(page.draw(), "rates.json could not be opened") and page.session.state["project"].kind == "imported"
+
+    # The record survives the next runs, and an edit of it is not overwritten by the file.
+    production = [{"well": "PROD", "date": "2015-02-01", "bhp": 3000}]
+    nodes = page.choose("Import a record", "record.json", production)
+    assert _says(nodes, "Imported 1 record rows from record.json")
+    project = page.session.state["project"]
+    assert project.record[0]["WBHP"] == 3000.0
+    page.press("Save")
+    project.record = []
+    page.draw()
+    assert project.record == []
+    early = [{"well": "PROD", "date": "2014-12-31", "bhp": 3000}]
+    assert _says(page.choose("Import a record", "bad.json", early), "bad.json could not be read")
+
+    # What Save wrote opens in another session, the record included.
+    saved = json.loads((tmp_path / "SPE1CASE1.json").read_text())
+    other = Page()
+    assert _says(other.choose("Open a project", "SPE1CASE1.json", saved), "Opened SPE1CASE1.json")
+    back = other.session.state["project"]
+    assert back.tree() == deck.tree() and back.record[0]["WBHP"] == 3000.0
+    assert _says(other.choose("Open a project", "x.json", {"a": 1}), "holds no state")

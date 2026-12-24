@@ -60,6 +60,8 @@ ENCODING = "latin-1"
 
 def strip_comment(line: str) -> str:
     """``line`` up to its ``--`` comment; a ``--`` inside quotes is text."""
+    if "'" not in line and '"' not in line:
+        return line.partition("--")[0]      # nearly all lines of a large deck: numbers
     quote = None
     for i, ch in enumerate(line):
         if quote:
@@ -76,6 +78,8 @@ def scan_record_state(line: str, is_open: bool) -> bool:
     """Whether a record is open after ``line`` (its comment already removed), given
     whether one was open before it. A ``/`` outside quotes closes the record, and what
     follows it on the line is ignored, as the simulator ignores it."""
+    if "'" not in line and '"' not in line:
+        return "/" not in line and (is_open or bool(line.strip()))
     quote = None
     token = False
     for ch in line:

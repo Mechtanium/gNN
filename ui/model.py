@@ -211,10 +211,10 @@ def project_panel(p: Project, gen: int) -> None:
         pl.subheader("Open")
         _open(pl.get_data("Open a project", type="state", key="open_file", help="A project that you saved here before"),
               "open_file", session.saved_project, gen)
-        _open(pl.get_data("Import a deck", type="reservoir-data", key="deck_file",
+        _open(pl.get_data("Import a deck", type="reservoir-data", key="import_deck",
                           help="tools/to_json.py of the gNN repository makes the file from a .DATA deck with its "
                                "includes, a zipped deck tree or a .gnn project"),
-              "deck_file", session.imported_deck, gen)
+              "import_deck", session.imported_deck, gen)
         if p.design is not None:
             pl.subheader("Keyword level")
             pl.caption("Detaching turns the design into its deck: every keyword can then be edited, "

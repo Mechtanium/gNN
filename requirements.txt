@@ -1,7 +1,7 @@
 # Runtime of the gNN workflow. The platform installs perd-worker[otel,page]
 # after this file, so the SDK's own pins (grpcio, protobuf) win any conflict.
-# The page needs perd-worker 0.9 (toolbar, tabs, editors, maps); a build that
-# installs an older SDK fails the publish's page check.
+# The page needs perd-worker 0.10 (pl.get_data). A build that installs an older
+# SDK fails the publish's page check.
 # A medium CPU workstation (perd.toml) trains on plain jax. With an accelerator,
 # install jax[cuda12]==0.12.0 (NVIDIA) or jax[oneapi]==0.12.0.1 (Intel) instead,
 # and modules/bootstrap.py picks it up.
@@ -13,6 +13,8 @@ numpy
 scipy
 pandas
 joblib
+# The saved project, a state of the workflow.
+pydantic==2.12.5
 # ResInsight's Python client (must match the nightly setup.sh installs) and its transport.
 rips==2026.6.1.1
 grpcio

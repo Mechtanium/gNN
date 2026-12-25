@@ -1,5 +1,14 @@
 # Changelog
 
+## Projects, decks and records from the file manager
+
+The page keeps its projects in PERD's file manager and opens files from it. The five operations and the bundle they receive are unchanged. Needs perd-worker 0.10.
+
+- **A project is saved in the file manager.** **Save** keeps the design or the deck files, the history | prediction boundary, the field record and the prior as a state of this workflow, which gNN alone can open, and saving again adds a version. An imported deck keeps every byte.
+- **A well record is production data**, PERD's shared data type. PERD converts its units to the deck's, and dates count from the start of the schedule.
+- **Decks no longer open in the app directly.** `tools/to_json.py` turns a `.DATA` deck with its included files, a zipped deck tree, a `.gnn` project, a CSV record or an Eclipse summary into the JSON that **Import a deck** and **Import a record** read, on the user's own machine.
+- A designed model whose boundary was removed no longer keeps the boundary of the project file it came from.
+
 ## Training on the medium CPU class
 
 gNN declares the **medium** compute class (4 vCPU, 16 GiB, no accelerator) instead of GPU T4, and installs JAX for the CPU. The composition and the three work paths are unchanged, and a GPU is still used if its JAX plugin is installed.

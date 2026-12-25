@@ -11,7 +11,7 @@ import perdlit as pl
 
 from builder import design as B
 from builder import records as R
-from builder.project import RECORD_COLUMNS, Project, read_record_csv, read_record_summary
+from builder.project import RECORD_COLUMNS, Project
 
 from . import session
 from .common import QUANTITIES, choice
@@ -278,8 +278,8 @@ def schedule_imported(p: Project, gen: int) -> None:
 # ------------------------------------------------------------------------- the field record
 def observed(p: Project, gen: int) -> None:
     pl.caption("The wells' measured history: what a property inversion matches. Enter it here, paste it from a "
-               "spreadsheet, or import a CSV (well, days and any of the columns below) or an Eclipse summary "
-               "(a zip of the .SMSPEC and .UNSMRY, or an .ESMRY). Rates and pressures are in the deck's units.")
+               "spreadsheet, or import production data from the file manager. Rates and pressures are in the "
+               "deck's units, and imported ones are converted to them.")
     if p.design is not None:
         wells = [w["name"] for w in p.design["wells"]]
     else:
@@ -298,28 +298,23 @@ def observed(p: Project, gen: int) -> None:
             p.record = [r for r in edited if r.get("well") and r.get("days") is not None]
             session.touch()
     with right:
-        upload = pl.file_uploader("Import a record", type=["csv", "zip", "esmry", "ESMRY"], key="record_file")
-        if upload is not None and pl.session_state.get("record_seen") != (upload.name, upload.size):
+        file = pl.get_data("Import a record", type="production-data", key="record_file",
+                           units="metric" if p.units() == "METRIC" else "field",
+                           help="The rates and pressures of the field's wells")
+        if file is None:
+            pl.session_state["record_seen"] = None
+        elif pl.session_state.get("record_seen") != (chosen := (file.name, file.version, file.size)):
             try:
-                if upload.name.lower().endswith(".csv"):
-                    record = read_record_csv(upload.read())
-                elif upload.name.lower().endswith(".esmry"):
-                    record = read_record_summary({upload.name: upload.read()})
-                else:
-                    import io
-                    import zipfile
-
-                    with zipfile.ZipFile(io.BytesIO(upload.read())) as z:
-                        record = read_record_summary({n: z.read(n) for n in z.namelist()
-                                                      if n.upper().endswith((".SMSPEC", ".UNSMRY", ".ESMRY"))})
+                record = session.read_record(file, p)
             except Exception as exc:  # noqa: BLE001 - say what was wrong with the file
-                pl.markdown(f"**{upload.name} could not be read:** {exc}")
+                pl.markdown(f"**{file.name} could not be read:** {exc}.")
             else:
-                pl.session_state["record_seen"] = (upload.name, upload.size)
+                pl.session_state["record_seen"] = chosen
                 p.record = record
                 session.touch()
                 pl.set_value(f"g{gen}:record", None)
-                session.notice(f"Imported {len(record)} record rows from {upload.name}")
+                session.notice(f"Imported {len(record)} record rows from {file.name}")
+                pl.rerun()
         if p.record and pl.action("Clear the record", key="record_clear", icon="remove"):
             p.record = []
             session.touch()

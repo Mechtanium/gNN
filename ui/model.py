@@ -209,22 +209,12 @@ def project_panel(p: Project, gen: int) -> None:
                        + (f" (now day {boundary:g})." if boundary is not None else "."))
     with right:
         pl.subheader("Open")
-        upload = pl.file_uploader("A .gnn project, a .DATA deck, or a zip of a deck tree",
-                                  type=["gnn", "zip", "DATA", "data"], key="open_file")
-        if upload is not None:
-            stamp = (upload.name, upload.size)
-            if pl.session_state.get("opened") != stamp:
-                try:
-                    new = Project.load(upload.read(), upload.name)
-                except Exception as exc:  # noqa: BLE001 - say what was wrong with the file
-                    pl.markdown(f"**{upload.name} could not be opened:** {exc}")
-                else:
-                    pl.session_state["opened"] = stamp
-                    session.replace(new)
-                    pl.session_state["generation"] = gen + 1
-                    session.notice(f"Opened {upload.name}")
-                    pl.set_value("model_tab", "Project")
-                    pl.rerun()
+        _open(pl.get_data("Open a project", type="state", key="open_file", help="A project that you saved here before"),
+              "open_file", session.saved_project, gen)
+        _open(pl.get_data("Import a deck", type="reservoir-data", key="import_deck",
+                          help="tools/to_json.py of the gNN repository makes the file from a .DATA deck with its "
+                               "includes, a zipped deck tree or a .gnn project"),
+              "import_deck", session.imported_deck, gen)
         if p.design is not None:
             pl.subheader("Keyword level")
             pl.caption("Detaching turns the design into its deck: every keyword can then be edited, "
@@ -235,6 +225,30 @@ def project_panel(p: Project, gen: int) -> None:
                 pl.session_state["generation"] = gen + 1
                 session.notice("The model is now an imported deck; its design is kept for reference.")
                 pl.rerun()
+
+
+def _open(file, key: str, read, gen: int) -> None:
+    """Make the project in a file from ``pl.get_data`` the open one, once per chosen file."""
+    state = pl.session_state
+    if file is None:
+        state[f"opened:{key}"] = None
+        return
+    if state.get(f"opened:{key}") is file:
+        return
+    problem = state.get(f"problem:{key}")
+    if problem is None or problem[0] is not file:
+        try:
+            new = read(file)
+        except Exception as exc:  # noqa: BLE001 - say what was wrong with the file
+            problem = state[f"problem:{key}"] = (file, str(exc))
+        else:
+            state[f"opened:{key}"] = file
+            session.replace(new)
+            state["generation"] = gen + 1
+            session.notice(f"Opened {file.name}")
+            pl.set_value("model_tab", "Project")
+            pl.rerun()
+    pl.markdown(f"**{file.name} could not be opened:** {problem[1]}.")
 
 
 # ------------------------------------------------------------------------- grid
